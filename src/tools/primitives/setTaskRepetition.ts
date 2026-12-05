@@ -1,6 +1,8 @@
 import { runOmniJs } from '../../utils/scriptExecution.js';
 import { OMNIJS_LOOKUP_HELPERS } from '../../utils/omniJsHelpers.js';
 import { rulesEquivalent } from '../../utils/rrule.js';
+import { OMNIJS_UNDO_SNAPSHOT } from '../../utils/undoSnapshot.js';
+import { saveUndo, type UndoSummary } from '../../utils/undoLog.js';
 
 export type RepetitionScheduleType = 'regularly' | 'from_completion' | 'defer_from_completion' | 'none';
 
@@ -33,6 +35,8 @@ export interface SetTaskRepetitionResult {
   verified?: boolean;
   /** Set when a failed verification was rolled back to the previous rule. */
   rolledBack?: boolean;
+  /** Where the copy of the task's old fields was saved (restore_item). */
+  undo?: UndoSummary;
   error?: string;
 }
 
@@ -130,6 +134,7 @@ const OMNIJS_RRULE_COMPARE = `
 export const SET_TASK_REPETITION_SCRIPT = `
   ${OMNIJS_LOOKUP_HELPERS}
   ${OMNIJS_RRULE_COMPARE}
+  ${OMNIJS_UNDO_SNAPSHOT}
 
   // "[object Task.RepetitionMethod: Fixed]" -> "Fixed"
   function __enumLabel(v) {
@@ -165,6 +170,8 @@ export const SET_TASK_REPETITION_SCRIPT = `
   }
 
   var before = __describe(task);
+  // Copy the task's fields first, so restore_item can put the old repeat back.
+  var undoCopy = __undoShallow('task', task);
 
   if (args.schedule_type === 'none') {
     task.repetitionRule = null;
@@ -177,7 +184,8 @@ export const SET_TASK_REPETITION_SCRIPT = `
       repetitionRule: null,
       scheduleType: 'none',
       previousRule: before ? before.ruleString : null,
-      verified: clearedOk
+      verified: clearedOk,
+      undo: clearedOk ? __undoResult([undoCopy]) : undefined
     });
   }
 
@@ -272,12 +280,14 @@ export const SET_TASK_REPETITION_SCRIPT = `
     repetitionScheduleType: actual.repetitionScheduleType,
     anchorDateKey: actual.anchorDateKey,
     catchUpAutomatically: actual.catchUpAutomatically,
-    previousRule: before ? before.ruleString : null
+    previousRule: before ? before.ruleString : null,
+    undo: __undoResult([undoCopy])
   });
 `;
 
 export async function setTaskRepetition(params: SetTaskRepetitionParams): Promise<SetTaskRepetitionResult> {
   const result = await runOmniJs(SET_TASK_REPETITION_SCRIPT, params);
+  saveUndo('set_task_repetition', params, result);
 
   // Cross-check the in-script verdict against the canonical Node-side
   // comparison. They implement the same algorithm; a disagreement means the

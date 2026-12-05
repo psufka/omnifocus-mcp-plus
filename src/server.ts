@@ -23,6 +23,7 @@ import * as dumpDatabaseTool from './tools/definitions/dumpDatabase.js';
 import * as addOmniFocusTaskTool from './tools/definitions/addOmniFocusTask.js';
 import * as addProjectTool from './tools/definitions/addProject.js';
 import * as removeItemTool from './tools/definitions/removeItem.js';
+import * as undoTools from './tools/definitions/undoTools.js';
 import * as editItemTool from './tools/definitions/editItem.js';
 import * as moveTaskTool from './tools/definitions/moveTask.js';
 import * as batchAddItemsTool from './tools/definitions/batchAddItems.js';
@@ -235,7 +236,7 @@ registerStrictTool(server,
 
 registerStrictTool(server,
   "uncomplete_task",
-  "Mark a completed task as incomplete again",
+  "Reopen a completed or dropped task",
   uncompleteTaskTool.schema,
   uncompleteTaskTool.handler,
   { annotations: { ...MUTATING_TOOL, destructiveHint: false }, title: "Uncomplete task" }
@@ -369,6 +370,23 @@ registerStrictTool(server,
   tagTools.deleteTagSchema,
   tagTools.deleteTagHandler,
   { annotations: MUTATING_TOOL, title: "Delete tag" }
+);
+
+// Undo log: copies saved before deletes, drop-all, repeat changes and note replacements
+registerStrictTool(server,
+  "list_undo",
+  "List undo copies saved before deletes, drop-all, repeat changes and note replacements, newest first.",
+  undoTools.listUndoSchema,
+  undoTools.listUndoHandler,
+  { annotations: READ_ONLY_TOOL, title: "List undo copies" }
+);
+
+registerStrictTool(server,
+  "restore_item",
+  "Restore from an undo copy: rebuild deleted items (new ids) or put back an edited note/repeat. Atomic.",
+  undoTools.restoreItemSchema,
+  undoTools.restoreItemHandler,
+  { annotations: { ...MUTATING_TOOL, destructiveHint: false, idempotentHint: false }, title: "Restore from undo copy" }
 );
 
 // New Phase 2 tools

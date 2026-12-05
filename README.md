@@ -78,7 +78,7 @@ For the next-to-last calendar day, use `daysOfMonth: [-2]` instead of `daysOfWee
 previous rule when that verification fails. See [OmniFocus 4.9 release notes](https://www.omnigroup.com/releasenotes/omnifocus-mac)
 and [Omni's API lookup announcement](https://discourse.omnigroup.com/t/new-omni-automation-api-available-for-looking-up-omni-automation-api-as-typescript-declarations/71552).
 
-## Tools (53)
+## Tools (55)
 
 ### Task Management
 | Tool | Description |
@@ -91,7 +91,7 @@ and [Omni's API lookup announcement](https://discourse.omnigroup.com/t/new-omni-
 | `get_task_by_id` | Get task details by ID or name |
 | `list_subtasks` | List children (subtasks), optionally recursive for full hierarchy |
 | `complete_task` | Mark a task as completed |
-| `uncomplete_task` | Mark a completed task as incomplete |
+| `uncomplete_task` | Reopen a completed or dropped task (names the closed project/folder/parent if one blocks it); on a closed repeat occurrence, undo the close |
 | `set_task_repetition` | Set/clear repeating schedule — structured fields ("2nd Tuesday monthly") or raw iCal RRULE |
 | `append_to_note` | Append text to a task or project note |
 | `batch_add_items` | Add multiple tasks/projects in one call — tempId hierarchy, dryRun, atomic rollback |
@@ -159,6 +159,12 @@ and [Omni's API lookup announcement](https://discourse.omnigroup.com/t/new-omni-
 | `update_tag` | Update tag name or status |
 | `delete_tag` | Delete a tag |
 
+### Undo
+| Tool | Description |
+|------|-------------|
+| `list_undo` | List the undo copies saved before deletes and other hard-to-undo changes, newest first |
+| `restore_item` | Rebuild deleted items from an undo copy, or put back an edited note or repeat (atomic, dryRun supported) |
+
 ### Diagnostics
 | Tool | Description |
 |------|-------------|
@@ -167,9 +173,17 @@ and [Omni's API lookup announcement](https://discourse.omnigroup.com/t/new-omni-
 
 ## MCP Surface & Environment
 
-Beyond tools, the server exposes **4 prompts** (`weekly_review`, `inbox_processing`, `daily_planning`, `task_health_scan` — surfaced as slash commands in Claude Code), **4 resources** (`omnifocus://inbox`, `today`, `flagged`, `stats`), **tool annotations** (readOnly/destructive/idempotent hints on all 53 tools), and **handshake instructions** that steer clients toward the cheap tools. A Claude Code skill lives at `docs/skills/omnifocus/` (install: `ln -s "$(pwd)/docs/skills/omnifocus" ~/.claude/skills/omnifocus`).
+Beyond tools, the server exposes **4 prompts** (`weekly_review`, `inbox_processing`, `daily_planning`, `task_health_scan` — surfaced as slash commands in Claude Code), **4 resources** (`omnifocus://inbox`, `today`, `flagged`, `stats`), **tool annotations** (readOnly/destructive/idempotent hints on all 55 tools), and **handshake instructions** that steer clients toward the cheap tools. A Claude Code skill lives at `docs/skills/omnifocus/` (install: `ln -s "$(pwd)/docs/skills/omnifocus" ~/.claude/skills/omnifocus`).
 
-All MCP/CLI clients share two execution slots for the macOS user. Environment variables: `OMNIFOCUS_MCP_MAX_CONCURRENT` (local limit, default 2, range 1–8; still subject to the two shared slots), `OMNIFOCUS_MCP_STATE_DIR` (shared lock/request directory, default `~/.omnifocus-mcp`), `OMNIFOCUS_SCRIPT_TIMEOUT_MS` (default 120000), `OMNIFOCUS_SCRIPT_MAX_OUTPUT_BYTES` (default 50MB).
+All MCP/CLI clients share two execution slots for the macOS user. Environment variables: `OMNIFOCUS_MCP_MAX_CONCURRENT` (local limit, default 2, range 1–8; still subject to the two shared slots), `OMNIFOCUS_MCP_STATE_DIR` (shared lock/request directory, default `~/.omnifocus-mcp`), `OMNIFOCUS_SCRIPT_TIMEOUT_MS` (default 120000), `OMNIFOCUS_SCRIPT_MAX_OUTPUT_BYTES` (default 50MB), `OMNIFOCUS_UNDO_LOG` (undo log path, default `undo-log.jsonl` in the state directory; `off` disables it).
+
+### Undo log
+
+Before `remove_item`, `batch_remove_items`, `delete_folder`, `delete_tag`, a drop of every occurrence (`edit_item`/`batch_edit_items` with `dropAllOccurrences`), a full note replacement (`newNote`) or `set_task_repetition`, the same OmniJS script that makes the change first copies the affected item: for deletes, everything inside it (subtasks, a folder's projects, a tag's child tags and the tasks that carried it), with notes, dates, flags, estimates, tags, repeat rules and completed/dropped state. The copy is appended to the undo log, never returned in the tool result, and the reply says `Undo copy saved as <id>`. A failed save is reported as a warning and never blocks the change.
+
+`restore_item {undo_id}` rebuilds deleted items in their old project, parent task, folder or parent tag (the inbox, library or top level if that is gone too, with a warning). It recreates missing tags and returns an old-to-new id map. Rebuilt items get new ids. For edits it puts the old note or repeat back on the same item and reopens a task dropped with all occurrences (it only undoes the drop: a task completed since is left as is, with a warning). It also redoes an undone repeat completion: the occurrence is rebuilt and the open task moves on again. Each restore runs in one OmniJS evaluation and deletes everything it made if any step fails. A second restore of the same delete is refused unless `force: true`.
+
+The log holds task names and notes. It is created readable by the owner only (mode 0600) and never leaves the Mac. Copies stop at 5,000 items per change (marked `truncated`).
 
 ## Usage Examples
 

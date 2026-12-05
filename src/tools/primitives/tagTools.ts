@@ -1,5 +1,7 @@
 import { runOmniJs } from '../../utils/scriptExecution.js';
 import { OMNIJS_LOOKUP_HELPERS } from '../../utils/omniJsHelpers.js';
+import { OMNIJS_UNDO_SNAPSHOT } from '../../utils/undoSnapshot.js';
+import { saveUndo } from '../../utils/undoLog.js';
 
 export const LIST_TAGS_SCRIPT = `
     const statusMap = {
@@ -134,6 +136,7 @@ export async function updateTag(params: { name_or_id: string; name?: string; sta
 export async function deleteTag(params: { name_or_id: string }): Promise<any> {
   const script = `
     ${OMNIJS_LOOKUP_HELPERS}
+    ${OMNIJS_UNDO_SNAPSHOT}
     const allTags = flattenedTags.filter(() => true);
     const resolved = __resolveByNameOrId(allTags, args.name_or_id, 'Tag');
     if (resolved.error) return JSON.stringify({ success: false, error: resolved.error });
@@ -141,8 +144,12 @@ export async function deleteTag(params: { name_or_id: string }): Promise<any> {
 
     const id = tag.id.primaryKey;
     const name = tag.name;
+    // Copy it first, so restore_item can bring it back (undo log).
+    const undoCopy = __undoCopy('tag', tag);
     deleteObject(tag);
-    return JSON.stringify({ success: true, id: id, name: name, deleted: true });
+    return JSON.stringify({ success: true, id: id, name: name, deleted: true, undo: __undoResult([undoCopy]) });
   `;
-  return await runOmniJs(script, params);
+  const result = await runOmniJs(script, params);
+  saveUndo('delete_tag', params, result);
+  return result;
 }
