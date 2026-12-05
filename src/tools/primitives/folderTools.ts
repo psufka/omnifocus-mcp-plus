@@ -1,5 +1,7 @@
 import { runOmniJs } from '../../utils/scriptExecution.js';
 import { OMNIJS_LOOKUP_HELPERS } from '../../utils/omniJsHelpers.js';
+import { OMNIJS_UNDO_SNAPSHOT } from '../../utils/undoSnapshot.js';
+import { saveUndo } from '../../utils/undoLog.js';
 
 export async function listFolders(params: { limit?: number } = {}): Promise<any> {
   const script = `
@@ -103,6 +105,7 @@ export async function updateFolder(params: { name_or_id: string; name?: string; 
 export async function deleteFolder(params: { name_or_id: string }): Promise<any> {
   const script = `
     ${OMNIJS_LOOKUP_HELPERS}
+    ${OMNIJS_UNDO_SNAPSHOT}
     const allFolders = flattenedFolders.filter(() => true);
     const resolved = __resolveByNameOrId(allFolders, args.name_or_id, 'Folder');
     if (resolved.error) return JSON.stringify({ success: false, error: resolved.error });
@@ -110,8 +113,12 @@ export async function deleteFolder(params: { name_or_id: string }): Promise<any>
 
     const id = folder.id.primaryKey;
     const name = folder.name;
+    // Copy it first, so restore_item can bring it back (undo log).
+    const undoCopy = __undoCopy('folder', folder);
     deleteObject(folder);
-    return JSON.stringify({ success: true, id: id, name: name, deleted: true });
+    return JSON.stringify({ success: true, id: id, name: name, deleted: true, undo: __undoResult([undoCopy]) });
   `;
-  return await runOmniJs(script, params);
+  const result = await runOmniJs(script, params);
+  saveUndo('delete_folder', params, result);
+  return result;
 }

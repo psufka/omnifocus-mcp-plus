@@ -68,7 +68,16 @@ export async function handler(
     const result = await deps.editItem(args as EditItemParams);
     recordToolData(result);
 
+    if (result.dryRun && result.status === 'wouldFoldBack') return { content: [{ type: 'text' as const, text: `Would undo the close of ${result.id}, an occurrence of the repeating task "${result.series?.name}" (${result.series?.id}): its dates would go back and ${result.id} would be deleted (undo copy saved).` }], structuredContent: { success: true, tool: 'edit_item', data: result } };
     if (result.dryRun) return { content: [{ type: 'text' as const, text: `Would edit ${args.itemType} ${result.name} (${result.id}): ${JSON.stringify(result.changes)}` }], structuredContent: { success: true, tool: 'edit_item', data: result } };
+
+    if (result.success && result.foldedBack) {
+      const fold = result.foldedBack;
+      const warningText = result.warnings && result.warnings.length > 0 ? `\n⚠️ ${result.warnings.join('\n⚠️ ')}` : '';
+      return { content: [{ type: 'text' as const, text:
+        `✅ Undid the ${fold.undid} of "${fold.seriesName}": deleted the closed copy ${fold.deletedOccurrenceId}, and "${fold.seriesName}" (${fold.seriesId}) is due ${fold.dueDate ? new Date(fold.dueDate).toLocaleString() : '(no due date)'} again` +
+        (fold.recompletedSubtasks > 0 ? `; ${fold.recompletedSubtasks} subtask(s) done before were completed again` : '') + `.${warningText}` }] };
+    }
 
     if (result.success) {
       // Item was edited successfully

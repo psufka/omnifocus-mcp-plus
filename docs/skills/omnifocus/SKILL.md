@@ -48,6 +48,11 @@ status, stalled; sorts and paginates), `search_projects`, `list_folders`,
 **Destructive:** `remove_item`, `batch_remove_items`, `delete_folder`
 (cascades — deletes every project inside), `delete_tag`.
 
+**Undo log:** before a delete, a drop of every occurrence, a repeat change or a
+full note replacement, the server saves a copy and its reply says "Undo copy
+saved as <id>". `restore_item` `{undo_id}` brings it back (`dryRun` previews;
+`ids` picks items); `list_undo` finds older copies. Rebuilt items get new ids.
+
 **Perspectives and attachments:** `update_perspective_rules` (replaces a custom
 perspective's filter rules — read them first with `list_custom_perspectives`
 `includeRules: true`; it overwrites and returns the previous rules for undo),
@@ -116,6 +121,26 @@ attachments on a task or project, 10MB limit).
 13. **Check structured results.** Use `structuredContent.data` for IDs, counts,
     changes and per-item verification. `verified: false` or partial rollback
     requires inspection of the returned surviving IDs before retrying.
+14. **`complete_task` takes `task_id`, not `taskId`.** Passing `taskId` is
+    rejected by the strict schema.
+15. **Dropping one occurrence of a repeat still reads as Available.** When you
+    drop a single occurrence of a repeating task, the response warns that the
+    task "still reads as Available" — that is expected because the next
+    occurrence is live.
+16. **Reopening tasks.** `uncomplete_task` and `edit_item`
+    (`newStatus: "incomplete"`) reopen completed and dropped tasks, including
+    one dropped with `dropAllOccurrences`; the repeat stays. They refuse, and
+    change nothing, when the task sits inside a dropped or completed parent
+    task, project or folder, or would move into one in the same `edit_item`
+    call (the error and `blockedBy` name it: reopen that first).
+17. **Undoing a repeat's completion or drop.** Called on a closed occurrence
+    of a repeating task (id `<series id>.<n>`), both tools undo the close: the
+    open task gets its old dates and repeat count back, subtasks done before are
+    completed again, and the occurrence is deleted (undo copy saved; restore_item
+    redoes it). It must be the newest occurrence and the open task unchanged
+    since, else it is refused and nothing changes. In `edit_item` it must be the
+    only edit. On the open task, `uncomplete_task` names its latest closed
+    occurrence.
 
 ## Recipes
 

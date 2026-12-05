@@ -19,7 +19,9 @@ import { buildServer } from '../server.js';
 
 // 0.7.0: 53 tools, including API documentation search, remain below the
 // existing 96 KB budget. Keep the unchanged total and per-tool caps.
-const TOTAL_BYTES_CAP = 96_000;
+// Unreleased: list_undo and restore_item (undo log) add about 2 KB, so the cap
+// rises to 98 KB. Trim filter_tasks before raising it again.
+const TOTAL_BYTES_CAP = 98_000;
 
 // A single tool this large is a design problem, not a budget problem: it means
 // an enum or a description block that should have moved into docs.

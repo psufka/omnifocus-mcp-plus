@@ -1,5 +1,7 @@
 import { runOmniJs } from '../../utils/scriptExecution.js';
 import { OMNIJS_LOOKUP_HELPERS } from '../../utils/omniJsHelpers.js';
+import { OMNIJS_UNDO_SNAPSHOT } from '../../utils/undoSnapshot.js';
+import { saveUndo, type UndoSummary } from '../../utils/undoLog.js';
 import { BatchItemResult, allVerified, coerceBatchResults, summarizeBatchErrors } from '../../utils/batchResults.js';
 
 // Define the parameters for the batch removal operation
@@ -29,6 +31,8 @@ type BatchResult = {
   dryRun?: boolean;
   /** Every deleted id was confirmed unresolvable afterwards. */
   verified?: boolean;
+  /** Where the copies of the deleted items were saved (restore_item). */
+  undo?: UndoSummary;
 };
 
 type PreparedItem = BatchRemoveItemsParams & { preflightError?: string };
@@ -51,9 +55,11 @@ export function prepareRemoveItems(items: BatchRemoveItemsParams[]): PreparedIte
 // re-resolving the id (a hit means the object survived).
 export const BATCH_REMOVE_ITEMS_SCRIPT = `
     ${OMNIJS_LOOKUP_HELPERS}
+    ${OMNIJS_UNDO_SNAPSHOT}
 
     const dryRun = args.dryRun === true;
     const results = [];
+    const undoCopies = [];
 
     for (let i = 0; i < args.items.length; i++) {
       const item = args.items[i];
@@ -88,6 +94,8 @@ export const BATCH_REMOVE_ITEMS_SCRIPT = `
           continue;
         }
 
+        // Copy it first, so restore_item can bring it back (undo log).
+        const undoCopy = __undoCopy(item.itemType, found);
         deleteObject(found);
 
         // Verify in this same script: the id must no longer resolve. __findById
@@ -108,6 +116,7 @@ export const BATCH_REMOVE_ITEMS_SCRIPT = `
           continue;
         }
 
+        undoCopies.push(undoCopy);
         results.push({ index: i, success: true, status: 'ok', id: foundId, name: foundName, verified: true });
       } catch (e) {
         results.push({
@@ -121,7 +130,8 @@ export const BATCH_REMOVE_ITEMS_SCRIPT = `
       }
     }
 
-    return JSON.stringify({ success: true, dryRun: dryRun, results: results });
+    return JSON.stringify({ success: true, dryRun: dryRun, results: results,
+      undo: undoCopies.length > 0 ? __undoResult(undoCopies) : undefined });
 `;
 
 /**
@@ -149,6 +159,7 @@ export async function batchRemoveItems(items: BatchRemoveItemsParams[], options?
       { items: prepared, dryRun },
       dryRun ? { readOnly: true } : undefined
     );
+    const undo = dryRun ? undefined : saveUndo('batch_remove_items', { items, dryRun }, raw);
     const results = coerceBatchResults(raw, items.length, 'batch_remove_items script returned no results');
     const success = results.some(r => r.success);
     return {
@@ -156,7 +167,8 @@ export async function batchRemoveItems(items: BatchRemoveItemsParams[], options?
       results,
       error: success ? undefined : summarizeBatchErrors(results, dryRun ? 'planned' : 'removed'),
       dryRun,
-      verified: dryRun ? undefined : allVerified(results)
+      verified: dryRun ? undefined : allVerified(results),
+      ...(undo ? { undo } : {})
     };
   } catch (error: any) {
     const message = error?.message || 'Unknown error in batchRemoveItems';

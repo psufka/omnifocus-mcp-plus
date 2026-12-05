@@ -1,5 +1,7 @@
 import { runOmniJs } from '../../utils/scriptExecution.js';
 import { OMNIJS_LOOKUP_HELPERS } from '../../utils/omniJsHelpers.js';
+import { OMNIJS_UNDO_SNAPSHOT } from '../../utils/undoSnapshot.js';
+import { saveUndo, type UndoSummary } from '../../utils/undoLog.js';
 
 // Interface for item removal parameters
 export interface RemoveItemParams {
@@ -17,6 +19,7 @@ export interface RemoveItemParams {
  */
 export const REMOVE_ITEM_SCRIPT = `
   ${OMNIJS_LOOKUP_HELPERS}
+  ${OMNIJS_UNDO_SNAPSHOT}
   const collection = (args.itemType === 'task' ? flattenedTasks : flattenedProjects).filter(() => true);
   const label = args.itemType === 'task' ? 'Task' : 'Project';
 
@@ -31,6 +34,8 @@ export const REMOVE_ITEM_SCRIPT = `
   const itemId = item.id.primaryKey;
   const itemName = item.name;
 
+  // Copy it first, so restore_item can bring it back (undo log).
+  const undoCopy = __undoCopy(args.itemType, item);
   deleteObject(item);
 
   // Verify in this same script (the single-script rule: a second round-trip
@@ -54,26 +59,29 @@ export const REMOVE_ITEM_SCRIPT = `
     success: true,
     id: itemId,
     name: itemName,
-    verified: true
+    verified: true,
+    undo: __undoResult([undoCopy])
   });
 `;
 
 /**
  * Remove a task or project from OmniFocus
  */
-export async function removeItem(params: RemoveItemParams): Promise<{ success: boolean, id?: string, name?: string, verified?: boolean, error?: string }> {
+export async function removeItem(params: RemoveItemParams): Promise<{ success: boolean, id?: string, name?: string, verified?: boolean, error?: string, undo?: UndoSummary }> {
   if (!params.id && !params.name) {
     return { success: false, error: "Either id or name must be provided" };
   }
 
   try {
     const result = await runOmniJs(REMOVE_ITEM_SCRIPT, params);
+    const undo = saveUndo('remove_item', params, result);
     return {
       success: result.success,
       id: result.id,
       name: result.name,
       verified: result.verified,
-      error: result.error
+      error: result.error,
+      ...(undo ? { undo } : {})
     };
   } catch (error: any) {
     return {

@@ -1,6 +1,9 @@
 import { runOmniJs } from '../../utils/scriptExecution.js';
 import { OMNIJS_TAG_HELPERS } from '../../utils/omniJsTags.js';
-import { OMNIJS_LOOKUP_HELPERS } from '../../utils/omniJsHelpers.js';
+import { OMNIJS_LOOKUP_HELPERS, OMNIJS_REOPEN_HELPER } from '../../utils/omniJsHelpers.js';
+import { OMNIJS_UNDO_SNAPSHOT } from '../../utils/undoSnapshot.js';
+import { saveUndo, type UndoSummary } from '../../utils/undoLog.js';
+import type { UncompleteTaskResult } from './uncompleteTask.js';
 import { toLocalDateTimeString } from '../../utils/localDate.js';
 
 // Status options for tasks and projects
@@ -185,6 +188,8 @@ export interface EditItemMismatch {
 export const EDIT_ITEM_SCRIPT = `
       ${OMNIJS_LOOKUP_HELPERS}
       ${OMNIJS_TAG_HELPERS}
+      ${OMNIJS_UNDO_SNAPSHOT}
+      ${OMNIJS_REOPEN_HELPER}
 
       const collection = args.itemType === 'task' ? flattenedTasks : flattenedProjects;
       const changedProperties = [];
@@ -296,6 +301,62 @@ export const EDIT_ITEM_SCRIPT = `
       for (const plan of [replacePlan, addPlan, removePlan]) {
         if (plan.error) return JSON.stringify({ success: false, id: itemId, name: item.name, error: plan.error });
       }
+
+      // Reopen checks, before anything changes. A task inside a dropped or
+      // completed parent task, project or folder cannot be reopened: the blocker
+      // is checked where the task will END UP (the move destination when this
+      // call also moves it) and named. A closed occurrence of a repeating task
+      // is folded back into its open series instead of reopened; that deletes
+      // the occurrence, so it must be the only change in the call.
+      if (args.itemType === 'task' && args.newStatus === 'incomplete') {
+        const dest = moveToInbox ? { inbox: true }
+          : destProject ? { parent: null, project: destProject }
+          : destParent ? { parent: destParent, project: destParent.containingProject }
+          : null;
+        const blocked = __reopenPrecheck(item, dest);
+        if (blocked) {
+          return JSON.stringify({ success: false, id: itemId, name: item.name,
+            blockedBy: blocked.blockedBy, error: blocked.error });
+        }
+        const fold = __foldPlan(item);
+        if (fold) {
+          const series = { id: fold.series.id.primaryKey, name: fold.series.name, dueDate: __rdIso(fold.series.dueDate) };
+          if (fold.error) {
+            return JSON.stringify({ success: false, id: itemId, name: item.name, series: series, error: fold.error });
+          }
+          const others = Object.keys(args).filter(function (key) {
+            return ['id', 'name', 'itemType', 'dryRun', 'newStatus', 'dropAllOccurrences'].indexOf(key) === -1 && args[key] !== undefined && args[key] !== null;
+          });
+          if (others.length > 0) {
+            return JSON.stringify({ success: false, id: itemId, name: item.name, series: series,
+              error: 'Not changed: "' + item.name + '" (id ' + itemId + ') is a closed occurrence of the repeating task "' + series.name +
+                '" (id ' + series.id + '). Reopening it undoes that close (the dates of the open task go back and this occurrence is deleted), ' +
+                'so it cannot be combined with other edits (' + others.join(', ') + '). Send newStatus "incomplete" on its own, then edit "' +
+                series.name + '" (id ' + series.id + '). Nothing was changed.' });
+          }
+          if (args.dryRun === true) {
+            return JSON.stringify({ success: true, id: itemId, name: item.name, dryRun: true, status: 'wouldFoldBack',
+              series: series, changes: { newStatus: 'incomplete' } });
+          }
+          const folded = __foldBack(item, fold);
+          if (folded.error) {
+            return JSON.stringify({ success: false, id: itemId, name: series.name, series: series, error: folded.error });
+          }
+          return JSON.stringify({
+            success: folded.verified === true,
+            id: itemId,
+            name: series.name,
+            changedProperties: 'status (closed occurrence folded back into its series)',
+            foldedBack: folded.foldedBack,
+            warnings: folded.warnings,
+            verified: folded.verified === true,
+            undo: __undoResult(folded.undoItems),
+            error: folded.verified === true ? undefined
+              : 'The occurrence was folded back, but the read-back did not match: check "' + series.name + '" (id ' + series.id + ').'
+          });
+        }
+      }
+
       if (args.dryRun === true) {
         const changes = {};
         Object.keys(args).forEach(function (key) {
@@ -308,6 +369,14 @@ export const EDIT_ITEM_SCRIPT = `
       // =====================================================================
       // Phase 2 — every destination resolved; now apply the mutations.
       // =====================================================================
+
+      let reopenResult = null;
+
+      // A full note replacement or dropping every occurrence of a repeat is
+      // hard to undo by hand: copy the item first (undo log, restore_item).
+      const undoCopy = (args.newNote !== undefined ||
+        (args.newStatus === 'dropped' && args.dropAllOccurrences === true))
+        ? __undoShallow(args.itemType, item) : null;
 
       // --- Moves (do first, before property edits) ---
       if (moveToInbox) {
@@ -416,7 +485,10 @@ export const EDIT_ITEM_SCRIPT = `
             item.drop(args.dropAllOccurrences === true);
             changedProperties.push('status (dropped)');
           } else if (args.newStatus === 'incomplete') {
-            item.markIncomplete();
+            // Completed tasks reopen with markIncomplete(); dropped ones only
+            // through task.active (see OMNIJS_REOPEN_HELPER).
+            reopenResult = __reopenTask(item);
+            if (reopenResult.error) warnings.push(reopenResult.error);
             changedProperties.push('status (incomplete)');
           }
         }
@@ -618,7 +690,9 @@ export const EDIT_ITEM_SCRIPT = `
         changedProperties: changedProperties.join(', '),
         warnings: warnings,
         verified: mismatches.length === 0,
-        mismatches: mismatches
+        mismatches: mismatches,
+        blockedBy: reopenResult && reopenResult.blockedBy ? reopenResult.blockedBy : undefined,
+        undo: undoCopy ? __undoResult([undoCopy]) : undefined
       });
     `;
 
@@ -645,7 +719,12 @@ export async function editItem(params: EditItemParams): Promise<{
   dryRun?: boolean,
   changes?: Record<string, unknown>,
   tagIds?: string[],
-  changedFields?: string[]
+  changedFields?: string[],
+  blockedBy?: { kind: string, id: string | null, name: string, state: string },
+  series?: { id: string, name: string, dueDate: string | null },
+  foldedBack?: UncompleteTaskResult['foldedBack'],
+  status?: string,
+  undo?: UndoSummary
 }> {
   try {
     const validation = validateEditItemParams(params);
@@ -655,11 +734,13 @@ export async function editItem(params: EditItemParams): Promise<{
 
 
     const result = await runOmniJs(EDIT_ITEM_SCRIPT, normalizeDateParams(params), { readOnly: params.dryRun === true });
+    const undo = saveUndo('edit_item', params, result);
     const mismatches: EditItemMismatch[] = Array.isArray(result.mismatches) ? result.mismatches : [];
     return {
       success: result.success,
       id: result.id,
       dryRun: result.dryRun,
+      ...(result.status === 'wouldFoldBack' ? { status: result.status } : {}),
       changes: result.changes,
       tagIds: result.tagIds,
       changedFields: result.changedFields,
@@ -670,7 +751,11 @@ export async function editItem(params: EditItemParams): Promise<{
       // only claim verification when the script actually reported it.
       verified: result.success ? result.verified === true : undefined,
       mismatches: mismatches.length > 0 ? mismatches : undefined,
-      error: result.error
+      ...(result.blockedBy ? { blockedBy: result.blockedBy } : {}),
+      ...(result.series ? { series: result.series } : {}),
+      ...(result.foldedBack ? { foldedBack: result.foldedBack } : {}),
+      error: result.error,
+      ...(undo ? { undo } : {})
     };
   } catch (error: any) {
     return {

@@ -1,5 +1,6 @@
 import { runOmniJs } from '../../utils/scriptExecution.js';
 import { EDIT_ITEM_SCRIPT, normalizeDateParams, validateEditItemParams, type EditItemParams } from './editItem.js';
+import { saveUndo } from '../../utils/undoLog.js';
 
 export interface BatchEditItemsParams { items: EditItemParams[]; dryRun?: boolean; stopOnError?: boolean }
 export const BATCH_EDIT_ITEMS_SCRIPT = `
@@ -33,5 +34,9 @@ export async function batchEditItems(params: BatchEditItemsParams) {
     return { ...normalizeDateParams(item), dryRun: params.dryRun === true,
       ...(!validation.valid ? { preflightError: validation.error } : {}) };
   });
-  return runOmniJs(BATCH_EDIT_ITEMS_SCRIPT, { ...params, items }, { readOnly: params.dryRun === true });
+  const result = await runOmniJs(BATCH_EDIT_ITEMS_SCRIPT, { ...params, items }, { readOnly: params.dryRun === true });
+  // Note replacements and drop-all edits return copies per item; move them
+  // into the undo log and leave one summary on the result.
+  if (params.dryRun !== true) saveUndo('batch_edit_items', params, result);
+  return result;
 }
